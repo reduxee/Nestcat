@@ -363,6 +363,27 @@ class EditorEngine(
         )
     }
 
+    /** 选中贴纸后的双指手势:绕质心缩放 + 跟随平移 + 旋转(画布任何位置都生效) */
+    fun transformStickerByGesture(
+        id: Long,
+        zoom: Float,
+        pan: Offset,
+        centroid: Offset,
+        rotationDelta: Float
+    ) {
+        val index = stickers.indexOfFirst { it.id == id }
+        if (index < 0) return
+        val s = stickers[index]
+        val newScale = (s.scale * zoom).coerceIn(0.3f, 5f)
+        val ratio = newScale / s.scale
+        stickers[index] = s.copy(
+            x = centroid.x + (s.x - centroid.x) * ratio + pan.x,
+            y = centroid.y + (s.y - centroid.y) * ratio + pan.y,
+            scale = newScale,
+            rotation = s.rotation + rotationDelta
+        )
+    }
+
     fun endStickerGesture(id: Long) {
         val before = gestureStarts.remove(id) ?: return
         val after = stickers.firstOrNull { it.id == id } ?: return

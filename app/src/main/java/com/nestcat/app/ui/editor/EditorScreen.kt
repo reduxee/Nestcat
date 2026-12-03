@@ -467,6 +467,58 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                     if (firstViewport == null) firstViewport = size
                     engine?.updateViewport(size.width.toFloat(), size.height.toFloat())
                 }
+                .pointerInput(engine) {
+                    // 双指手势:有选中贴纸时作用于贴纸(缩放/旋转/移动),
+                    // 没有选中时作用于画布相机。Initial 阶段拦截,防误触画笔。
+                    val eng = engine ?: return@pointerInput
+                    awaitEachGesture {
+                        awaitFirstDown(
+                            requireUnconsumed = false,
+                            pass = PointerEventPass.Initial
+                        )
+                        var cameraMode = false
+                        var stickerId = 0L
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val pressed = event.changes.count { it.pressed }
+                            if (pressed >= 2) {
+                                if (!cameraMode) {
+                                    // 手指数量刚变化:只重置基线,不应用,防抖动
+                                    cameraMode = true
+                                    eng.pendingStroke = null
+                                    eng.eraserTrail = emptyList()
+                                    eng.selectedStickerId?.let { sel ->
+                                        stickerId = sel
+                                        eng.beginStickerGesture(sel)
+                                    }
+                                } else {
+                                    val zoom = event.calculateZoom()
+                                    val pan = event.calculatePan()
+                                    val rotation = event.calculateRotation()
+                                    val selId = eng.selectedStickerId
+                                    if (!zoom.isNaN() && (zoom != 1f || pan != Offset.Zero || rotation != 0f)) {
+                                        val centroid = event.calculateCentroid(useCurrent = false)
+                                        if (selId != null) {
+                                            eng.transformStickerByGesture(selId, zoom, pan, centroid, rotation)
+                                        } else {
+                                            eng.applyCameraGesture(zoom, pan, centroid)
+                                            eng.clampCamera()
+                                        }
+                                    }
+                                }
+                                event.changes.forEach { if (it.pressed) it.consume() }
+                            } else if (cameraMode) {
+                                if (stickerId != 0L) {
+                                    eng.endStickerGesture(stickerId)
+                                    stickerId = 0L
+                                }
+                                eng.clampCamera()
+                                cameraMode = false
+                            }
+                            if (event.changes.none { it.pressed }) break
+                        }
+                    }
+                }
         ) {
             val e = engine
             if (e == null) {
@@ -476,48 +528,10 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
             } else {
                 val active = activeTool
 
-                // 纸 + 笔迹(单指绘制也在这层)
+                // 纸 + 笔迹(单指绘制也在这层;双指手势在外层容器统一处理)
                 Canvas(
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(e, active) {
-                            // 双指 = 相机(缩放/拖动),Initial 阶段拦截,防误画
-                            awaitEachGesture {
-                                awaitFirstDown(
-                                    requireUnconsumed = false,
-                                    pass = PointerEventPass.Initial
-                                )
-                                var cameraMode = false
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                                    val pressed = event.changes.count { it.pressed }
-                                    if (pressed >= 2) {
-                                        if (!cameraMode) {
-                                            // 手指数量刚变化:只重置基线,不应用,防抖动
-                                            cameraMode = true
-                                            e.pendingStroke = null
-                                            e.eraserTrail = emptyList()
-                                        } else {
-                                            val zoom = event.calculateZoom()
-                                            val pan = event.calculatePan()
-                                            if (!zoom.isNaN() && (zoom != 1f || pan != Offset.Zero)) {
-                                                e.applyCameraGesture(
-                                                    zoom,
-                                                    pan,
-                                                    event.calculateCentroid(useCurrent = false)
-                                                )
-                                                e.clampCamera()
-                                            }
-                                        }
-                                        event.changes.forEach { if (it.pressed) it.consume() }
-                                    } else if (cameraMode) {
-                                        e.clampCamera()
-                                        cameraMode = false
-                                    }
-                                    if (event.changes.none { it.pressed }) break
-                                }
-                            }
-                        }
                         .pointerInput(e, active) {
                             // 单指 = 编辑:画笔 / 橡皮(双指会被上层拦截)
                             awaitEachGesture {
@@ -718,6 +732,12 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
 
                 // 点空白处取消选中:已并入画布手势逻辑
             }
+        }
+
+        // 选中贴纸的操作条(删除挪到这里,避免误触)
+        val selectedSticker = engine?.stickers?.firstOrNull { it.id == engine.selectedStickerId }
+        if (selectedSticker != null) {
+            SelectionBar(engine = engine, sticker = selectedSticker)
         }
 
         // 工具栏
@@ -1414,27 +1434,17 @@ private fun StickerView(
                     var moved = false
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Main)
-                        // 相机(双指缩放画布)接管了,本次贴纸手势结束
+                        // 相机/选中双指手势(上层)接管了,本次贴纸手势结束
                         if (event.changes.any { it.isConsumed }) break
                         val pressed = event.changes.filter { it.pressed }
                         if (pressed.isEmpty()) break
-                        if (pressed.size >= 2) {
-                            val zoom = event.calculateZoom()
-                            val rotation = event.calculateRotation()
-                            if (!zoom.isNaN() && (zoom != 1f || rotation != 0f)) {
-                                engine.transformSticker(sticker.id, zoom, rotation)
-                                moved = true
-                            }
-                            event.changes.forEach { if (it.pressed) it.consume() }
-                        } else {
-                            val change = pressed.first()
-                            val delta = change.positionChange()
-                            if (delta != Offset.Zero) {
-                                engine.dragSticker(sticker.id, delta.x, delta.y)
-                                moved = true
-                            }
-                            change.consume()
+                        val change = pressed.first()
+                        val delta = change.positionChange()
+                        if (delta != Offset.Zero) {
+                            engine.dragSticker(sticker.id, delta.x, delta.y)
+                            moved = true
                         }
+                        change.consume()
                     }
                     engine.endStickerGesture(sticker.id)
                     if (!moved && sticker.kind == StickerKind.TEXT) {
@@ -1498,12 +1508,6 @@ private fun StickerView(
                             .background(CardCream, RoundedCornerShape(12.dp))
                     )
                 }
-                if (selected) {
-                    DeleteBadge(
-                        onDelete = { onDelete(sticker) },
-                        modifier = Modifier.align(Alignment.TopEnd)
-                    )
-                }
             }
 
             StickerKind.TAG -> {
@@ -1525,37 +1529,8 @@ private fun StickerView(
                         color = InkBrown
                     )
                 }
-                if (selected) {
-                    DeleteBadge(
-                        onDelete = { onDelete(sticker) },
-                        modifier = Modifier.align(Alignment.TopEnd)
-                    )
-                }
             }
         }
-
-        // EMOJI / TEXT 的删除角标(放在 when 外层,避免破坏布局)
-        if (selected && (sticker.kind == StickerKind.EMOJI || sticker.kind == StickerKind.TEXT)) {
-            DeleteBadge(
-                onDelete = { onDelete(sticker) },
-                modifier = Modifier.align(Alignment.TopEnd)
-            )
-        }
-    }
-}
-
-@Composable
-private fun DeleteBadge(onDelete: () -> Unit, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .size(24.dp)
-            .shadow(2.dp, CircleShape)
-            .background(Color.White, CircleShape)
-            .border(1.dp, LineSand, CircleShape)
-            .clickable { onDelete() },
-        contentAlignment = Alignment.Center
-    ) {
-        Text(text = "✕", fontSize = 12.sp, color = PeachDeep)
     }
 }
 
@@ -1704,5 +1679,74 @@ private fun ToolButton(
         )
         Spacer(modifier = Modifier.height(3.dp))
         Text(text = label, fontSize = 11.sp, color = if (selected) Color(0xFF274434) else InkSoft)
+    }
+}
+
+/** 选中贴纸的操作条:完成退出选中;复制/旋转/缩放一步到位;删除在这里,不误触 */
+@Composable
+private fun SelectionBar(engine: EditorEngine, sticker: StickerLayer) {
+    Surface(color = CardCream, tonalElevation = 4.dp) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly
+        ) {
+            BarAction("✅", "完成") { engine.selectedStickerId = null }
+            BarAction("📄", "复制") {
+                val copy = sticker.copy(id = engine.newId(), x = sticker.x + 60f, y = sticker.y + 60f)
+                engine.push(EditCommand.AddSticker(copy))
+                engine.selectedStickerId = copy.id
+            }
+            BarAction("↻", "旋转") {
+                engine.push(
+                    EditCommand.TransformSticker(sticker, sticker.copy(rotation = sticker.rotation + 45f))
+                )
+            }
+            BarAction("➕", "放大") {
+                engine.push(
+                    EditCommand.TransformSticker(
+                        sticker,
+                        sticker.copy(scale = (sticker.scale * 1.25f).coerceIn(0.3f, 5f))
+                    )
+                )
+            }
+            BarAction("➖", "缩小") {
+                engine.push(
+                    EditCommand.TransformSticker(
+                        sticker,
+                        sticker.copy(scale = (sticker.scale / 1.25f).coerceIn(0.3f, 5f))
+                    )
+                )
+            }
+            BarAction("🗑", "删除", danger = true) {
+                engine.push(EditCommand.RemoveSticker(sticker))
+                engine.selectedStickerId = null
+            }
+        }
+    }
+}
+
+@Composable
+private fun BarAction(
+    emoji: String,
+    label: String,
+    danger: Boolean = false,
+    onClick: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    ) {
+        Text(text = emoji, fontSize = 18.sp)
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = label,
+            fontSize = 11.sp,
+            color = if (danger) Color(0xFFB95D4E) else InkSoft
+        )
     }
 }
