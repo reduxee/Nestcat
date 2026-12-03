@@ -26,7 +26,7 @@ object AppSettings {
         set(value) = sp.edit().putString(KEY_NICKNAME, value).apply()
 
     var defaultPaper: String
-        get() = sp.getString(KEY_PAPER, "lined") ?: "lined"
+        get() = sp.getString(KEY_PAPER, "blank") ?: "blank"
         set(value) = sp.edit().putString(KEY_PAPER, value).apply()
 
     private const val KEY_AVATAR = "avatar_path"
