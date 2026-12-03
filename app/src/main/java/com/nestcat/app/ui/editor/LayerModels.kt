@@ -40,7 +40,8 @@ data class EntryLayers(
     val stickers: List<StickerLayer> = emptyList(),
     /** 老版本压平图片作为背景(兼容旧数据) */
     val legacyImagePath: String? = null,
-    /** 老背景图在纸上的高度(宽度铺满纸宽) */
+    /** 老背景图在纸上的宽度/高度 */
+    val legacyImageWidth: Float = 0f,
     val legacyImageHeight: Float = 0f
 )
 

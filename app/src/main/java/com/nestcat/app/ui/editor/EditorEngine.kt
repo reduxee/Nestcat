@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
@@ -14,6 +15,8 @@ import kotlin.math.sqrt
 sealed interface EditCommand {
     data class AddStroke(val stroke: StrokeLayer) : EditCommand
     data class EraseStrokes(val strokes: List<StrokeLayer>) : EditCommand
+    /** 整表替换笔迹(用于"分割擦除":一条笔迹被擦成多段) */
+    data class ReplaceStrokes(val before: List<StrokeLayer>, val after: List<StrokeLayer>) : EditCommand
     data class AddSticker(val sticker: StickerLayer) : EditCommand
     data class TransformSticker(val before: StickerLayer, val after: StickerLayer) : EditCommand
     data class RemoveSticker(val sticker: StickerLayer) : EditCommand
@@ -37,17 +40,24 @@ class EditorEngine(
 
     var paperId by mutableStateOf(initialPaperId)
 
-    /** 纸的逻辑高度:初始 4 倍屏高,随内容自动增长 */
+    /** 纸宽 = 屏幕 2 倍(旧数据更大时保留原尺寸,内容不丢) */
+    val paperWidth: Float = maxOf(
+        viewportWidth * PAPER_SCALE,
+        layers?.paperWidth ?: 0f
+    )
+
+    /** 纸高 = 屏幕 2 倍(旧数据更大时保留原尺寸,内容不丢) */
     var paperHeight by mutableFloatStateOf(
         maxOf(
-            viewportHeight * INITIAL_SCREEN_COUNT,
-            layers?.paperHeight?.takeIf { it > 0 } ?: 0f
+            viewportHeight * PAPER_SCALE,
+            layers?.paperHeight ?: 0f,
+            layers?.legacyImageHeight ?: 0f
         )
     )
-    val paperWidth: Float = viewportWidth
 
     /** 老数据背景图 */
     var legacyImagePath by mutableStateOf(layers?.legacyImagePath)
+    var legacyImageWidth by mutableFloatStateOf(layers?.legacyImageWidth ?: 0f)
     var legacyImageHeight by mutableFloatStateOf(layers?.legacyImageHeight ?: 0f)
 
     /** 是否有未保存的编辑 */
@@ -109,6 +119,49 @@ class EditorEngine(
         camTy = ty.coerceIn(min(minY, maxY), maxY)
     }
 
+    /** 打开时把视野对准内容中心;空纸则对准纸中心 */
+    fun centerCameraOnContent() {
+        var left = Float.MAX_VALUE
+        var top = Float.MAX_VALUE
+        var right = -Float.MAX_VALUE
+        var bottom = -Float.MAX_VALUE
+        var has = false
+
+        if (legacyImageHeight > 0f) {
+            has = true
+            left = 0f
+            top = 0f
+            right = legacyImageWidth.takeIf { it > 0f } ?: paperWidth
+            bottom = legacyImageHeight
+        }
+        strokes.forEach { s ->
+            if (s.xs.isNotEmpty()) {
+                has = true
+                left = min(left, s.xs.min())
+                right = max(right, s.xs.max())
+                top = min(top, s.ys.min())
+                bottom = max(bottom, s.ys.max())
+            }
+        }
+        stickers.forEach { s ->
+            has = true
+            val half = 80f * s.scale
+            left = min(left, s.x - half)
+            right = max(right, s.x + half)
+            top = min(top, s.y - half)
+            bottom = max(bottom, s.y + half)
+        }
+
+        if (!has) {
+            camTx = (viewportWidth - paperWidth) / 2f
+            camTy = (viewportHeight - paperHeight) / 2f
+        } else {
+            camTx = viewportWidth / 2f - (left + right) / 2f * camScale
+            camTy = viewportHeight / 2f - (top + bottom) / 2f * camScale
+            clampCamera()
+        }
+    }
+
     // ---------- 撤销 / 重做 ----------
     fun push(command: EditCommand) {
         applyCommand(command)
@@ -140,6 +193,10 @@ class EditorEngine(
         when (command) {
             is EditCommand.AddStroke -> strokes.add(command.stroke)
             is EditCommand.EraseStrokes -> strokes.removeAll { s -> command.strokes.any { it.id == s.id } }
+            is EditCommand.ReplaceStrokes -> {
+                strokes.clear()
+                strokes.addAll(command.after)
+            }
             is EditCommand.AddSticker -> stickers.add(command.sticker)
             is EditCommand.TransformSticker -> replaceSticker(command.after)
             is EditCommand.RemoveSticker -> stickers.removeAll { it.id == command.sticker.id }
@@ -150,6 +207,10 @@ class EditorEngine(
         when (command) {
             is EditCommand.AddStroke -> strokes.removeAll { it.id == command.stroke.id }
             is EditCommand.EraseStrokes -> strokes.addAll(command.strokes)
+            is EditCommand.ReplaceStrokes -> {
+                strokes.clear()
+                strokes.addAll(command.before)
+            }
             is EditCommand.AddSticker -> stickers.removeAll { it.id == command.sticker.id }
             is EditCommand.TransformSticker -> replaceSticker(command.before)
             is EditCommand.RemoveSticker -> stickers.add(command.sticker)
@@ -161,26 +222,107 @@ class EditorEngine(
         if (index >= 0) stickers[index] = sticker
     }
 
-    // ---------- 橡皮 ----------
-    /** 删掉与橡皮路径(逻辑坐标)距离小于阈值的笔迹,返回被擦掉的笔迹 */
-    fun eraseAlong(trail: List<Offset>, eraserRadius: Float, recordUndo: Boolean): List<StrokeLayer> {
-        if (trail.isEmpty()) return emptyList()
-        val erased = strokes.filter { stroke -> strokeHit(stroke, trail, eraserRadius) }
-        if (erased.isNotEmpty()) {
-            strokes.removeAll { s -> erased.any { it.id == s.id } }
-            if (recordUndo) record(EditCommand.EraseStrokes(erased))
+    // ---------- 橡皮:滑到哪里擦哪里(把经过的部分分割掉) ----------
+    private var eraseSnapshot: List<StrokeLayer>? = null
+
+    fun beginErase() {
+        eraseSnapshot = strokes.toList()
+    }
+
+    /** 用最新的橡皮段做增量分割:只擦橡皮经过的部分,笔迹其余部分保留 */
+    fun eraseIncrementally(newPoints: List<Offset>, eraserRadius: Float) {
+        if (newPoints.isEmpty() || strokes.isEmpty()) return
+        val rebuilt = mutableListOf<StrokeLayer>()
+        for (stroke in strokes) {
+            rebuilt.addAll(splitStrokeByEraser(stroke, newPoints, eraserRadius))
         }
-        return erased
+        strokes.clear()
+        strokes.addAll(rebuilt)
     }
 
-    fun eraseStrokeById(id: Long): StrokeLayer? {
-        val stroke = strokes.firstOrNull { it.id == id } ?: return null
-        strokes.removeAll { it.id == id }
-        return stroke
+    fun endErase() {
+        val before = eraseSnapshot ?: return
+        eraseSnapshot = null
+        if (strokes.toList() != before) {
+            record(EditCommand.ReplaceStrokes(before, strokes.toList()))
+        }
     }
 
-    fun addStrokeBack(stroke: StrokeLayer) {
-        strokes.add(stroke)
+    private fun splitStrokeByEraser(
+        stroke: StrokeLayer,
+        trail: List<Offset>,
+        eraserRadius: Float
+    ): List<StrokeLayer> {
+        val threshold = eraserRadius + stroke.width / 2f
+        val xs = stroke.xs
+        val ys = stroke.ys
+        if (xs.isEmpty()) return emptyList()
+        if (xs.size == 1) {
+            val erased = distanceToTrail(Offset(xs[0], ys[0]), trail) < threshold
+            return if (erased) emptyList() else listOf(stroke)
+        }
+        val keepSegment = BooleanArray(xs.size - 1)
+        for (i in 0 until keepSegment.size) {
+            val a = Offset(xs[i], ys[i])
+            val b = Offset(xs[i + 1], ys[i + 1])
+            keepSegment[i] = !segmentInEraser(a, b, trail, threshold)
+        }
+        val runs = mutableListOf<StrokeLayer>()
+        var runStart = -1
+        for (i in keepSegment.indices) {
+            if (keepSegment[i]) {
+                if (runStart == -1) runStart = i
+            } else if (runStart != -1) {
+                emitRun(stroke, runStart, i + 1, runs)
+                runStart = -1
+            }
+        }
+        if (runStart != -1) emitRun(stroke, runStart, xs.size, runs)
+        return runs
+    }
+
+    private fun emitRun(
+        stroke: StrokeLayer,
+        startIdx: Int,
+        endIdxExclusive: Int,
+        runs: MutableList<StrokeLayer>
+    ) {
+        val count = endIdxExclusive - startIdx
+        if (count < 2) return // 只剩一个孤点,丢弃
+        runs.add(
+            stroke.copy(
+                id = newId(),
+                xs = stroke.xs.subList(startIdx, endIdxExclusive),
+                ys = stroke.ys.subList(startIdx, endIdxExclusive)
+            )
+        )
+    }
+
+    private fun segmentInEraser(
+        a: Offset,
+        b: Offset,
+        trail: List<Offset>,
+        threshold: Float
+    ): Boolean {
+        val steps = (EditorEngine.dist(a, b) / (threshold / 2f))
+            .toInt().coerceIn(1, 24)
+        for (i in 0..steps) {
+            val t = i.toFloat() / steps
+            val p = Offset(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+            if (distanceToTrail(p, trail) < threshold) return true
+        }
+        return false
+    }
+
+    private fun distanceToTrail(p: Offset, trail: List<Offset>): Float {
+        var bestSq = Float.MAX_VALUE
+        for (t in trail) {
+            val dx = p.x - t.x
+            val dy = p.y - t.y
+            val d2 = dx * dx + dy * dy
+            if (d2 < bestSq) bestSq = d2
+        }
+        return sqrt(bestSq)
     }
 
     // ---------- 贴纸手势 ----------
@@ -259,8 +401,11 @@ class EditorEngine(
         const val MAX_SCALE = 6f
         const val MAX_UNDO = 60
 
-        /** 初始纸高 = 4 倍屏高(固定,不扩纸) */
-        const val INITIAL_SCREEN_COUNT = 4
+        /** 纸宽高都是屏幕的几倍 */
+        const val PAPER_SCALE = 2
+
+        /** 两点距离 */
+        fun dist(a: Offset, b: Offset): Float = sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y))
 
         /** 点到线段的最近距离 */
         fun pointSegmentDistance(p: Offset, a: Offset, b: Offset): Float {

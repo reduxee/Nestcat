@@ -55,6 +55,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -129,7 +130,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
 
-private enum class Tool { BRUSH, ERASER, TEXT, STICKER, PHOTO, TAG, PAPER }
+private enum class Tool { BRUSH, LINE, ERASER, TEXT, STICKER, PHOTO, TAG, PAPER }
 
 private data class TextEditTarget(
     val sticker: StickerLayer?,
@@ -219,19 +220,26 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
 
     // ---- 视口与引擎 ----
     var viewport by remember { mutableStateOf<IntSize?>(null) }
-    val engine = remember(viewport, loadedLayers, entryId) {
+    val engine = remember(viewport, loadedLayers, legacyAspect, entryId) {
         val vp = viewport ?: return@remember null
         val layers = loadedLayers
-        if (layers != null && layers.paperWidth > 0f) {
-            EditorEngine(layers.paperId, vp.width.toFloat(), vp.height.toFloat(), densityPx, layers)
-        } else if (layers != null && layers.legacyImagePath != null) {
-            val aspect = legacyAspect ?: 1.4f
-            val wrapper = layers.copy(paperWidth = vp.width.toFloat())
-            EditorEngine(wrapper.paperId, vp.width.toFloat(), vp.height.toFloat(), densityPx, wrapper)
-                .apply { legacyImageHeight = vp.width.toFloat() * aspect }
-        } else {
-            EditorEngine(AppSettings.defaultPaper, vp.width.toFloat(), vp.height.toFloat(), densityPx, null)
-        }
+        when {
+            layers == null ->
+                EditorEngine(AppSettings.defaultPaper, vp.width.toFloat(), vp.height.toFloat(), densityPx, null)
+
+            layers.paperWidth > 0f ->
+                EditorEngine(layers.paperId, vp.width.toFloat(), vp.height.toFloat(), densityPx, layers)
+
+            else -> {
+                // 旧版压平数据:重建 legacy 尺寸(旧纸宽 = 一屏宽)
+                val aspect = legacyAspect ?: 1.4f
+                val full = layers.copy(
+                    legacyImageWidth = vp.width.toFloat(),
+                    legacyImageHeight = vp.width.toFloat() * aspect
+                )
+                EditorEngine(layers.paperId, vp.width.toFloat(), vp.height.toFloat(), densityPx, full)
+            }
+        }.apply { centerCameraOnContent() }
     }
 
     // 旧背景位图
@@ -277,7 +285,7 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
     }
 
     fun onToolClick(tool: Tool) {
-        if (activeTool == tool && (tool == Tool.BRUSH || tool == Tool.ERASER)) {
+        if (activeTool == tool && (tool == Tool.BRUSH || tool == Tool.ERASER || tool == Tool.LINE)) {
             activeTool = null
             closeSheets()
             return
@@ -286,6 +294,7 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
         activeTool = tool
         when (tool) {
             Tool.BRUSH -> showBrushSheet = true
+            Tool.LINE -> Unit // 直接在纸上画直线
             Tool.ERASER -> showEraserBar = true
             Tool.TEXT -> pendingNewText = true
             Tool.STICKER -> showStickerSheet = true
@@ -504,7 +513,7 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                                     pass = PointerEventPass.Main
                                 )
                                 if (down.isConsumed) return@awaitEachGesture
-                                if (active != Tool.BRUSH && active != Tool.ERASER) {
+                                if (active != Tool.BRUSH && active != Tool.ERASER && active != Tool.LINE) {
                                     // 非绘制工具:点空白处取消贴纸选中
                                     var consumed = down.isConsumed
                                     while (!consumed) {
@@ -520,6 +529,46 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                                 }
                                 down.consume()
                                 e.selectedStickerId = null
+                                if (active == Tool.LINE) {
+                                    // 直线:按下定起点,拖动跟手预览,松手成线
+                                    val start = e.toLogical(down.position)
+                                    e.pendingStroke = StrokeLayer(
+                                        e.newId(),
+                                        listOf(start.x, start.x),
+                                        listOf(start.y, start.y),
+                                        brushColor,
+                                        brushSize * densityPx
+                                    )
+                                    var last = start
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Main)
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (change.isConsumed) break
+                                        if (change.pressed) {
+                                            val np = e.toLogical(change.position)
+                                            if (EditorEngine.pointsMoved(last, np)) {
+                                                last = np
+                                                e.pendingStroke = e.pendingStroke?.copy(
+                                                    xs = listOf(start.x, np.x),
+                                                    ys = listOf(start.y, np.y)
+                                                )
+                                            }
+                                            change.consume()
+                                        } else {
+                                            change.consume()
+                                            break
+                                        }
+                                    }
+                                    e.pendingStroke?.let { stroke ->
+                                        val dx = stroke.xs[1] - stroke.xs[0]
+                                        val dy = stroke.ys[1] - stroke.ys[0]
+                                        if (dx * dx + dy * dy > 64f) {
+                                            e.push(EditCommand.AddStroke(stroke))
+                                        }
+                                    }
+                                    e.pendingStroke = null
+                                    return@awaitEachGesture
+                                }
                                 if (active == Tool.BRUSH) {
                                     val p = e.toLogical(down.position)
                                     e.pendingStroke = StrokeLayer(
@@ -552,11 +601,12 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                                     }
                                     e.pendingStroke = null
                                 } else {
-                                    // 橡皮:擦掉路径上的任何笔迹(包括历史)
-                                    val trail = mutableListOf(e.toLogical(down.position))
+                                    // 橡皮:滑到哪里擦哪里(把笔迹沿橡皮路径分割)
+                                    e.beginErase()
                                     val radius = eraserSize * densityPx / 2f
-                                    val removed = mutableListOf<StrokeLayer>()
+                                    val trail = mutableListOf(e.toLogical(down.position))
                                     e.eraserTrail = trail.toList()
+                                    e.eraseIncrementally(trail, radius) // 落笔即擦(点一下也能擦)
                                     while (true) {
                                         val event = awaitPointerEvent(PointerEventPass.Main)
                                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
@@ -566,9 +616,7 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                                             val last = trail.last()
                                             if (EditorEngine.pointsMoved(last, np)) {
                                                 trail.add(np)
-                                                removed.addAll(
-                                                    e.eraseAlong(listOf(np), radius, recordUndo = false)
-                                                )
+                                                e.eraseIncrementally(listOf(last, np), radius)
                                                 e.eraserTrail = trail.toList()
                                             }
                                             change.consume()
@@ -577,9 +625,7 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                                             break
                                         }
                                     }
-                                    if (removed.isNotEmpty()) {
-                                        e.record(EditCommand.EraseStrokes(removed))
-                                    }
+                                    e.endErase()
                                     e.eraserTrail = emptyList()
                                 }
                             }
@@ -606,7 +652,7 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                                 image,
                                 dstOffset = androidx.compose.ui.unit.IntOffset.Zero,
                                 dstSize = androidx.compose.ui.unit.IntSize(
-                                    e.paperWidth.roundToInt(),
+                                    e.legacyImageWidth.roundToInt(),
                                     e.legacyImageHeight.roundToInt()
                                 )
                             )
@@ -748,6 +794,9 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                 ) {
                     ToolButton(Icons.Rounded.Brush, "画笔", activeTool == Tool.BRUSH) {
                         onToolClick(Tool.BRUSH)
+                    }
+                    ToolButton(Icons.Rounded.Straighten, "直线", activeTool == Tool.LINE) {
+                        onToolClick(Tool.LINE)
                     }
                     ToolButton(Icons.Rounded.CleaningServices, "橡皮", activeTool == Tool.ERASER) {
                         onToolClick(Tool.ERASER)
