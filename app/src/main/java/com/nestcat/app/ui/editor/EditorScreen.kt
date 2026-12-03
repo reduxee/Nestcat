@@ -87,12 +87,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -101,6 +104,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -288,7 +294,7 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
     }
 
     fun onToolClick(tool: Tool) {
-        if (activeTool == tool && (tool == Tool.BRUSH || tool == Tool.ERASER || tool == Tool.SHAPE)) {
+        if (activeTool == tool && (tool == Tool.BRUSH || tool == Tool.ERASER)) {
             activeTool = null
             closeSheets()
             return
@@ -297,7 +303,7 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
         activeTool = tool
         when (tool) {
             Tool.BRUSH -> showBrushSheet = true
-            Tool.SHAPE -> showShapeSheet = true
+            Tool.SHAPE -> showShapeSheet = true // 再点一次也总是打开选择弹层
             Tool.ERASER -> showEraserBar = true
             Tool.TEXT -> pendingNewText = true
             Tool.STICKER -> showStickerSheet = true
@@ -979,42 +985,47 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                     style = MaterialTheme.typography.titleMedium,
                     color = InkBrown
                 )
-                Spacer(modifier = Modifier.height(14.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(modifier = Modifier.fillMaxWidth()) {
                     listOf(
-                        "line" to "➖ 直线",
-                        "arrow" to "➡️ 箭头",
-                        "rect" to "▭ 矩形",
-                        "oval" to "⬭ 椭圆"
+                        "line" to "直线",
+                        "arrow" to "箭头",
+                        "rect" to "矩形",
+                        "oval" to "椭圆"
                     ).forEach { (id, label) ->
-                        val selected = shapeType == id
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(if (selected) MintGreen else Color.Transparent)
-                                .border(
-                                    width = if (selected) 2.dp else 1.dp,
-                                    color = if (selected) MintDeep else LineSand,
-                                    shape = RoundedCornerShape(50)
-                                )
-                                .clickable {
-                                    shapeType = id
-                                    showShapeSheet = false
-                                }
-                                .padding(horizontal = 16.dp, vertical = 8.dp)
-                        ) {
-                            Text(
-                                text = label,
-                                fontSize = 14.sp,
-                                color = if (selected) Color(0xFF274434) else InkSoft
-                            )
-                        }
+                        ShapeOption(
+                            shapeId = id,
+                            label = label,
+                            selected = shapeType == id,
+                            onClick = {
+                                shapeType = id
+                                showShapeSheet = false
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
-                Spacer(modifier = Modifier.height(10.dp))
+
+                if (activeTool == Tool.SHAPE) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(50))
+                            .border(1.dp, LineSand, RoundedCornerShape(50))
+                            .clickable {
+                                activeTool = Tool.BRUSH
+                                showShapeSheet = false
+                                showBrushSheet = false
+                            }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(text = "不用图形了,改回自由画笔 ✏️", fontSize = 13.sp, color = InkSoft)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
                 Text(text = "按下定起点,拖到终点松手 ✍️", fontSize = 13.sp, color = InkSoft)
             }
         }
@@ -1578,6 +1589,91 @@ private fun TextEditDialog(
             TextButton(onClick = onDismiss) { Text(text = "取消", color = InkSoft) }
         }
     )
+}
+
+/** 图形选择卡片:小画板里画出真实形状预览 */
+@Composable
+private fun ShapeOption(
+    shapeId: String,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (selected) MintGreen.copy(alpha = 0.35f) else CardCream)
+                .border(
+                    width = if (selected) 2.dp else 1.dp,
+                    color = if (selected) MintDeep else LineSand,
+                    shape = RoundedCornerShape(14.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Canvas(modifier = Modifier.size(width = 46.dp, height = 30.dp)) {
+                val ink = Color(0xFF4B3B2A)
+                val w = 4.dp.toPx()
+                when (shapeId) {
+                    "line" -> drawLine(
+                        color = ink,
+                        start = Offset(2f, size.height - 4f),
+                        end = Offset(size.width - 2f, 4f),
+                        strokeWidth = w,
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round
+                    )
+
+                    "arrow" -> {
+                        val start = Offset(2f, size.height - 4f)
+                        val end = Offset(size.width - 2f, 4f)
+                        drawLine(ink, start, end, strokeWidth = w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                        val angle = atan2(end.y - start.y, end.x - start.x)
+                        val head = 12f
+                        drawLine(
+                            ink, end,
+                            Offset(end.x + head * cos(angle + 2.6f), end.y + head * sin(angle + 2.6f)),
+                            strokeWidth = w, cap = androidx.compose.ui.graphics.StrokeCap.Round
+                        )
+                        drawLine(
+                            ink, end,
+                            Offset(end.x + head * cos(angle - 2.6f), end.y + head * sin(angle - 2.6f)),
+                            strokeWidth = w, cap = androidx.compose.ui.graphics.StrokeCap.Round
+                        )
+                    }
+
+                    "rect" -> drawRoundRect(
+                        color = ink,
+                        topLeft = Offset(size.width * 0.12f, size.height * 0.16f),
+                        size = Size(size.width * 0.76f, size.height * 0.68f),
+                        cornerRadius = CornerRadius(10f),
+                        style = Stroke(width = w)
+                    )
+
+                    "oval" -> drawOval(
+                        color = ink,
+                        topLeft = Offset(size.width * 0.1f, size.height * 0.12f),
+                        size = Size(size.width * 0.8f, size.height * 0.76f),
+                        style = Stroke(width = w)
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            color = if (selected) InkBrown else InkSoft
+        )
+    }
 }
 
 @Composable
