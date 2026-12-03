@@ -497,10 +497,10 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                                     val rotation = event.calculateRotation()
                                     val selId = eng.selectedStickerId
                                     if (!zoom.isNaN() && (zoom != 1f || pan != Offset.Zero || rotation != 0f)) {
-                                        val centroid = event.calculateCentroid(useCurrent = false)
                                         if (selId != null) {
-                                            eng.transformStickerByGesture(selId, zoom, pan, centroid, rotation)
+                                            eng.transformStickerByGesture(selId, zoom, pan, rotation)
                                         } else {
+                                            val centroid = event.calculateCentroid(useCurrent = false)
                                             eng.applyCameraGesture(zoom, pan, centroid)
                                             eng.clampCamera()
                                         }
@@ -1682,71 +1682,4 @@ private fun ToolButton(
     }
 }
 
-/** 选中贴纸的操作条:完成退出选中;复制/旋转/缩放一步到位;删除在这里,不误触 */
-@Composable
-private fun SelectionBar(engine: EditorEngine, sticker: StickerLayer) {
-    Surface(color = CardCream, tonalElevation = 4.dp) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly
-        ) {
-            BarAction("✅", "完成") { engine.selectedStickerId = null }
-            BarAction("📄", "复制") {
-                val copy = sticker.copy(id = engine.newId(), x = sticker.x + 60f, y = sticker.y + 60f)
-                engine.push(EditCommand.AddSticker(copy))
-                engine.selectedStickerId = copy.id
-            }
-            BarAction("↻", "旋转") {
-                engine.push(
-                    EditCommand.TransformSticker(sticker, sticker.copy(rotation = sticker.rotation + 45f))
-                )
-            }
-            BarAction("➕", "放大") {
-                engine.push(
-                    EditCommand.TransformSticker(
-                        sticker,
-                        sticker.copy(scale = (sticker.scale * 1.25f).coerceIn(0.3f, 5f))
-                    )
-                )
-            }
-            BarAction("➖", "缩小") {
-                engine.push(
-                    EditCommand.TransformSticker(
-                        sticker,
-                        sticker.copy(scale = (sticker.scale / 1.25f).coerceIn(0.3f, 5f))
-                    )
-                )
-            }
-            BarAction("🗑", "删除", danger = true) {
-                engine.push(EditCommand.RemoveSticker(sticker))
-                engine.selectedStickerId = null
-            }
-        }
-    }
-}
-
-@Composable
-private fun BarAction(
-    emoji: String,
-    label: String,
-    danger: Boolean = false,
-    onClick: () -> Unit
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 4.dp)
-    ) {
-        Text(text = emoji, fontSize = 18.sp)
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = label,
-            fontSize = 11.sp,
-            color = if (danger) Color(0xFFB95D4E) else InkSoft
-        )
-    }
-}
+/** 选中贴纸的操作条见 SelectionBar.kt:糖果色圆钮 */

@@ -363,23 +363,25 @@ class EditorEngine(
         )
     }
 
-    /** 选中贴纸后的双指手势:绕质心缩放 + 跟随平移 + 旋转(画布任何位置都生效) */
+    /**
+     * 选中贴纸后的双指手势:贴纸跟随手指平移、原地缩放旋转(画布任何位置都生效)。
+     * 手势的 pan/zoom 是屏幕坐标,贴纸存的是纸面逻辑坐标,平移量要除以相机缩放换算;
+     * 缩放绕贴纸自身中心而不是手势质心——否则手指离贴纸越远,贴纸被拽得越远(乱飘)。
+     */
     fun transformStickerByGesture(
         id: Long,
         zoom: Float,
         pan: Offset,
-        centroid: Offset,
         rotationDelta: Float
     ) {
         val index = stickers.indexOfFirst { it.id == id }
         if (index < 0) return
         val s = stickers[index]
-        val newScale = (s.scale * zoom).coerceIn(0.3f, 5f)
-        val ratio = newScale / s.scale
+        val safeZoom = zoom.coerceIn(0.85f, 1.18f) // 单帧限幅,和相机手势一致,防抖
         stickers[index] = s.copy(
-            x = centroid.x + (s.x - centroid.x) * ratio + pan.x,
-            y = centroid.y + (s.y - centroid.y) * ratio + pan.y,
-            scale = newScale,
+            x = s.x + pan.x / camScale,
+            y = s.y + pan.y / camScale,
+            scale = (s.scale * safeZoom).coerceIn(0.3f, 5f),
             rotation = s.rotation + rotationDelta
         )
     }
