@@ -106,7 +106,7 @@ class EditorEngine(
     /** 双指变化:以变化前的质心为锚点缩放,再叠加质心平移;带单帧限幅防抖 */
     fun applyCameraGesture(zoomChange: Float, pan: Offset, centroid: Offset) {
         val safeZoom = zoomChange.coerceIn(0.85f, 1.18f)
-        val newScale = (camScale * safeZoom).coerceIn(1f, MAX_SCALE)
+        val newScale = (camScale * safeZoom).coerceIn(MIN_SCALE, MAX_SCALE)
         val ratio = newScale / camScale
         // 锚点:让质心下的内容点跟随质心移动
         val nx = (camTx - centroid.x) * ratio + centroid.x + pan.x
@@ -413,6 +413,10 @@ class EditorEngine(
 
     companion object {
         const val MAX_SCALE = 6f
+
+        /** 缩放下限:纸是屏幕 2 倍,0.5 倍时整幅画布正好铺满一屏 */
+        const val MIN_SCALE = 0.5f
+
         const val MAX_UNDO = 60
 
         /** 纸宽高都是屏幕的几倍 */
