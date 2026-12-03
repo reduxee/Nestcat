@@ -7,7 +7,12 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
+import android.graphics.RectF
 import com.nestcat.app.util.Fonts
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.roundToInt
 
 /** 把图层渲染成列表用的小缩略图 */
@@ -42,7 +47,7 @@ object PreviewRenderer {
             }
         }
 
-        // 笔迹
+        // 笔迹(含图形)
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
@@ -51,11 +56,44 @@ object PreviewRenderer {
         layers.strokes.forEach { stroke ->
             strokePaint.color = stroke.color
             strokePaint.strokeWidth = stroke.width
-            val path = Path()
-            if (stroke.xs.isNotEmpty()) {
-                path.moveTo(stroke.xs[0], stroke.ys[0])
-                for (i in 1 until stroke.xs.size) path.lineTo(stroke.xs[i], stroke.ys[i])
-                canvas.drawPath(path, strokePaint)
+            when (stroke.shape) {
+                "rect", "oval" -> {
+                    val left = minOf(stroke.xs.min(), stroke.xs.max())
+                    val top = minOf(stroke.ys.min(), stroke.ys.max())
+                    val w = abs(stroke.xs.max() - stroke.xs.min()).coerceAtLeast(1f)
+                    val h = abs(stroke.ys.max() - stroke.ys.min()).coerceAtLeast(1f)
+                    val rect = RectF(left, top, left + w, top + h)
+                    if (stroke.shape == "rect") canvas.drawRect(rect, strokePaint)
+                    else canvas.drawOval(rect, strokePaint)
+                }
+
+                "arrow" -> {
+                    val sx = stroke.xs.first()
+                    val sy = stroke.ys.first()
+                    val ex = stroke.xs.last()
+                    val ey = stroke.ys.last()
+                    canvas.drawLine(sx, sy, ex, ey, strokePaint)
+                    val angle = atan2(ey - sy, ex - sx).toDouble()
+                    val headLen = maxOf(stroke.width * 3.5f, 18f)
+                    for (spread in listOf(2.55, -2.55)) {
+                        val a = angle + spread
+                        canvas.drawLine(
+                            ex, ey,
+                            (ex + headLen * cos(a)).toFloat(),
+                            (ey + headLen * sin(a)).toFloat(),
+                            strokePaint
+                        )
+                    }
+                }
+
+                else -> {
+                    val path = Path()
+                    if (stroke.xs.isNotEmpty()) {
+                        path.moveTo(stroke.xs[0], stroke.ys[0])
+                        for (i in 1 until stroke.xs.size) path.lineTo(stroke.xs[i], stroke.ys[i])
+                        canvas.drawPath(path, strokePaint)
+                    }
+                }
             }
         }
 

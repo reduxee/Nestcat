@@ -28,11 +28,17 @@ sealed interface EditCommand {
  */
 class EditorEngine(
     initialPaperId: String,
-    val viewportWidth: Float,
-    val viewportHeight: Float,
+    viewportWidth: Float,
+    viewportHeight: Float,
     val densityPxPerDp: Float,
     layers: EntryLayers?
 ) {
+    /** 视口(工具条伸缩会让它变化,只更新数值,不重建引擎) */
+    var viewportWidth = viewportWidth
+        private set
+    var viewportHeight = viewportHeight
+        private set
+
     /** 相机:缩放 + 平移(屏幕像素) */
     var camScale by mutableFloatStateOf(1f)
     var camTx by mutableFloatStateOf(0f)
@@ -117,6 +123,14 @@ class EditorEngine(
         val maxY = 0f
         camTx = tx.coerceIn(min(minX, maxX), maxX)
         camTy = ty.coerceIn(min(minY, maxY), maxY)
+    }
+
+    /** 工具条伸缩导致画布尺寸变化时调用:更新边界,不清空图层 */
+    fun updateViewport(w: Float, h: Float) {
+        if (w <= 0f || h <= 0f) return
+        viewportWidth = w
+        viewportHeight = h
+        clampCamera()
     }
 
     /** 打开时把视野对准内容中心;空纸则对准纸中心 */

@@ -2,11 +2,18 @@ package com.nestcat.app.ui.editor
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import kotlin.math.abs
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
 
 /** 稿纸花色的具体绘制(画布上直接画,只画可见区域,不限纸大小) */
 object PaperPainter {
@@ -120,7 +127,7 @@ object PaperPainter {
         }
     }
 
-    /** 一条笔迹转 Path */
+    /** 一条笔迹转 Path(手绘) */
     fun strokePath(stroke: StrokeLayer): Path {
         val path = Path()
         val xs = stroke.xs
@@ -135,6 +142,47 @@ object PaperPainter {
 
     fun strokeStyle(width: Float): Stroke =
         Stroke(width = width, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round)
+
+    /** 按图形类型绘制一条笔迹(手绘 / 直线 / 箭头 / 矩形 / 椭圆) */
+    fun drawStroke(scope: DrawScope, stroke: StrokeLayer) = with(scope) {
+        val color = Color(stroke.color)
+        val style = strokeStyle(stroke.width)
+        when (stroke.shape) {
+            "rect", "oval" -> {
+                val left = min(stroke.xs.min(), stroke.xs.max())
+                val top = min(stroke.ys.min(), stroke.ys.max())
+                val w = abs(stroke.xs.max() - stroke.xs.min())
+                val h = abs(stroke.ys.max() - stroke.ys.min())
+                val topLeft = Offset(left, top)
+                val size = Size(w.coerceAtLeast(1f), h.coerceAtLeast(1f))
+                if (stroke.shape == "rect") {
+                    drawRect(color, topLeft, size, style = style)
+                } else {
+                    drawOval(color, topLeft, size, style = style)
+                }
+            }
+
+            "arrow" -> {
+                val start = Offset(stroke.xs.first(), stroke.ys.first())
+                val end = Offset(stroke.xs.last(), stroke.ys.last())
+                drawLine(color, start, end, strokeWidth = stroke.width, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                val angle = atan2(end.y - start.y, end.x - start.x)
+                val headLen = max(stroke.width * 3.5f, 18f)
+                for (spread in listOf(2.55f, -2.55f)) {
+                    val a = angle + spread
+                    drawLine(
+                        color = color,
+                        start = end,
+                        end = Offset(end.x + headLen * cos(a), end.y + headLen * sin(a)),
+                        strokeWidth = stroke.width,
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round
+                    )
+                }
+            }
+
+            else -> drawPath(strokePath(stroke), color, style = style)
+        }
+    }
 
     /** 把平移/缩放相机应用到 DrawScope */
     fun withCamera(

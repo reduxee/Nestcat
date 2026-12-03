@@ -47,6 +47,7 @@ import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -55,7 +56,6 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -130,7 +130,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
 
-private enum class Tool { BRUSH, LINE, ERASER, TEXT, STICKER, PHOTO, TAG, PAPER }
+private enum class Tool { BRUSH, SHAPE, ERASER, TEXT, STICKER, PHOTO, TAG, PAPER }
 
 private data class TextEditTarget(
     val sticker: StickerLayer?,
@@ -174,6 +174,7 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
 
     var activeTool by remember { mutableStateOf<Tool?>(null) }
     var showBrushSheet by remember { mutableStateOf(false) }
+    var showShapeSheet by remember { mutableStateOf(false) }
     var showStickerSheet by remember { mutableStateOf(false) }
     var showTagSheet by remember { mutableStateOf(false) }
     var showPaperSheet by remember { mutableStateOf(false) }
@@ -188,6 +189,7 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
     var brushColor by remember { mutableIntStateOf(0xFF4B3B2A.toInt()) }
     var brushSize by remember { mutableFloatStateOf(8f) }
     var eraserSize by remember { mutableFloatStateOf(24f) }
+    var shapeType by remember { mutableStateOf("line") }
 
     // ---- 数据载入 ----
     var loadedLayers by remember { mutableStateOf<EntryLayers?>(null) }
@@ -218,10 +220,10 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
         }
     }
 
-    // ---- 视口与引擎 ----
-    var viewport by remember { mutableStateOf<IntSize?>(null) }
-    val engine = remember(viewport, loadedLayers, legacyAspect, entryId) {
-        val vp = viewport ?: return@remember null
+    // ---- 视口与引擎:引擎只创建一次,尺寸变化走 updateViewport,避免图层被清空 ----
+    var firstViewport by remember { mutableStateOf<IntSize?>(null) }
+    val engine = remember(firstViewport, loadedLayers, legacyAspect, entryId) {
+        val vp = firstViewport ?: return@remember null
         val layers = loadedLayers
         when {
             layers == null ->
@@ -278,6 +280,7 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
 
     fun closeSheets() {
         showBrushSheet = false
+        showShapeSheet = false
         showStickerSheet = false
         showTagSheet = false
         showPaperSheet = false
@@ -285,7 +288,7 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
     }
 
     fun onToolClick(tool: Tool) {
-        if (activeTool == tool && (tool == Tool.BRUSH || tool == Tool.ERASER || tool == Tool.LINE)) {
+        if (activeTool == tool && (tool == Tool.BRUSH || tool == Tool.ERASER || tool == Tool.SHAPE)) {
             activeTool = null
             closeSheets()
             return
@@ -294,7 +297,7 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
         activeTool = tool
         when (tool) {
             Tool.BRUSH -> showBrushSheet = true
-            Tool.LINE -> Unit // 直接在纸上画直线
+            Tool.SHAPE -> showShapeSheet = true
             Tool.ERASER -> showEraserBar = true
             Tool.TEXT -> pendingNewText = true
             Tool.STICKER -> showStickerSheet = true
@@ -453,7 +456,11 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                 .padding(horizontal = 16.dp, vertical = 8.dp)
                 .clip(RoundedCornerShape(22.dp))
                 .border(1.dp, LineSand, RoundedCornerShape(22.dp))
-                .onSizeChanged { viewport = it }
+                .onSizeChanged { size ->
+                    // 引擎只创建一次;之后工具条伸缩带来的尺寸变化只更新边界
+                    if (firstViewport == null) firstViewport = size
+                    engine?.updateViewport(size.width.toFloat(), size.height.toFloat())
+                }
         ) {
             val e = engine
             if (e == null) {
@@ -513,7 +520,7 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                                     pass = PointerEventPass.Main
                                 )
                                 if (down.isConsumed) return@awaitEachGesture
-                                if (active != Tool.BRUSH && active != Tool.ERASER && active != Tool.LINE) {
+                                if (active != Tool.BRUSH && active != Tool.ERASER && active != Tool.SHAPE) {
                                     // 非绘制工具:点空白处取消贴纸选中
                                     var consumed = down.isConsumed
                                     while (!consumed) {
@@ -529,16 +536,21 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                                 }
                                 down.consume()
                                 e.selectedStickerId = null
-                                if (active == Tool.LINE) {
-                                    // 直线:按下定起点,拖动跟手预览,松手成线
+                                if (active == Tool.SHAPE) {
+                                    // 图形:按下定起点,拖动跟手预览,松手成型
                                     val start = e.toLogical(down.position)
-                                    e.pendingStroke = StrokeLayer(
-                                        e.newId(),
-                                        listOf(start.x, start.x),
-                                        listOf(start.y, start.y),
-                                        brushColor,
-                                        brushSize * densityPx
-                                    )
+                                    val strokeId = e.newId()
+                                    fun updateShape(end: Offset) {
+                                        e.pendingStroke = StrokeLayer(
+                                            strokeId,
+                                            listOf(start.x, end.x),
+                                            listOf(start.y, end.y),
+                                            brushColor,
+                                            brushSize * densityPx,
+                                            shape = shapeType
+                                        )
+                                    }
+                                    updateShape(start)
                                     var last = start
                                     while (true) {
                                         val event = awaitPointerEvent(PointerEventPass.Main)
@@ -548,10 +560,7 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                                             val np = e.toLogical(change.position)
                                             if (EditorEngine.pointsMoved(last, np)) {
                                                 last = np
-                                                e.pendingStroke = e.pendingStroke?.copy(
-                                                    xs = listOf(start.x, np.x),
-                                                    ys = listOf(start.y, np.y)
-                                                )
+                                                updateShape(np)
                                             }
                                             change.consume()
                                         } else {
@@ -658,18 +667,10 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                             )
                         }
                         e.strokes.forEach { stroke ->
-                            drawPath(
-                                PaperPainter.strokePath(stroke),
-                                Color(stroke.color),
-                                style = PaperPainter.strokeStyle(stroke.width)
-                            )
+                            PaperPainter.drawStroke(this, stroke)
                         }
                         e.pendingStroke?.let { stroke ->
-                            drawPath(
-                                PaperPainter.strokePath(stroke),
-                                Color(stroke.color),
-                                style = PaperPainter.strokeStyle(stroke.width)
-                            )
+                            PaperPainter.drawStroke(this, stroke)
                         }
                         if (active == Tool.ERASER && e.eraserTrail.isNotEmpty()) {
                             val r = eraserSize * densityPx / 2f
@@ -795,16 +796,16 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                     ToolButton(Icons.Rounded.Brush, "画笔", activeTool == Tool.BRUSH) {
                         onToolClick(Tool.BRUSH)
                     }
-                    ToolButton(Icons.Rounded.Straighten, "直线", activeTool == Tool.LINE) {
-                        onToolClick(Tool.LINE)
-                    }
-                    ToolButton(Icons.Rounded.CleaningServices, "橡皮", activeTool == Tool.ERASER) {
-                        onToolClick(Tool.ERASER)
+                    ToolButton(Icons.Rounded.Category, "图形", activeTool == Tool.SHAPE) {
+                        onToolClick(Tool.SHAPE)
                     }
                     ToolButton(Icons.Rounded.TextFields, "文字", false) { onToolClick(Tool.TEXT) }
                     ToolButton(Icons.Rounded.EmojiEmotions, "贴纸", false) { onToolClick(Tool.STICKER) }
                     ToolButton(Icons.Rounded.PhotoLibrary, "照片", false) { onToolClick(Tool.PHOTO) }
                     ToolButton(Icons.AutoMirrored.Rounded.Label, "标签", false) { onToolClick(Tool.TAG) }
+                    ToolButton(Icons.Rounded.CleaningServices, "橡皮", activeTool == Tool.ERASER) {
+                        onToolClick(Tool.ERASER)
+                    }
                     ToolButton(Icons.Rounded.Layers, "稿纸", false) { onToolClick(Tool.PAPER) }
                     ToolButton(Icons.AutoMirrored.Rounded.Undo, "撤销", false) { engine?.undo() }
                     ToolButton(Icons.AutoMirrored.Rounded.Redo, "重做", false) { engine?.redo() }
@@ -957,6 +958,64 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                         color = InkSoft
                     )
                 }
+            }
+        }
+    }
+
+    // ---- 图形类型选择 ----
+    if (showShapeSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showShapeSheet = false },
+            containerColor = CardCream
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp)
+            ) {
+                Text(
+                    text = "⬡ 图形 · 选一个,然后在纸上画",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = InkBrown
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    listOf(
+                        "line" to "➖ 直线",
+                        "arrow" to "➡️ 箭头",
+                        "rect" to "▭ 矩形",
+                        "oval" to "⬭ 椭圆"
+                    ).forEach { (id, label) ->
+                        val selected = shapeType == id
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (selected) MintGreen else Color.Transparent)
+                                .border(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color = if (selected) MintDeep else LineSand,
+                                    shape = RoundedCornerShape(50)
+                                )
+                                .clickable {
+                                    shapeType = id
+                                    showShapeSheet = false
+                                }
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 14.sp,
+                                color = if (selected) Color(0xFF274434) else InkSoft
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(text = "按下定起点,拖到终点松手 ✍️", fontSize = 13.sp, color = InkSoft)
             }
         }
     }

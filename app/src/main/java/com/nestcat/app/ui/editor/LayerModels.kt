@@ -14,7 +14,9 @@ data class StrokeLayer(
     val xs: List<Float>,
     val ys: List<Float>,
     val color: Int,
-    val width: Float
+    val width: Float,
+    /** null = 手绘笔迹;"line"/"arrow"/"rect"/"oval" = 图形(xs/ys 是起点终点) */
+    val shape: String? = null
 )
 
 /** 一个贴纸/文字/照片,中心点定位于 (x, y) */
