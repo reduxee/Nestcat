@@ -37,6 +37,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -75,6 +77,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -95,6 +98,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -116,7 +120,9 @@ import androidx.navigation.NavHostController
 import com.nestcat.app.NestcatApp
 import com.nestcat.app.R
 import com.nestcat.app.data.AppSettings
+import com.nestcat.app.data.CustomStickerEntity
 import com.nestcat.app.data.EntryEntity
+import com.nestcat.app.data.SyncTombstoneEntity
 import com.nestcat.app.ui.theme.CardCream
 import com.nestcat.app.ui.theme.Cream
 import com.nestcat.app.ui.theme.InkBrown
@@ -134,6 +140,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 import kotlin.math.roundToInt
 
 private enum class Tool { BRUSH, SHAPE, ERASER, TEXT, STICKER, PHOTO, TAG, PAPER }
@@ -169,6 +176,10 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
     val app = context.applicationContext as NestcatApp
     val dao = remember { app.database.entryDao() }
     val scope = rememberCoroutineScope()
+    val customStickers by remember { app.database.customStickerDao().all() }
+        .collectAsState(initial = emptyList())
+    val customPapers by remember { app.database.customPaperDao().all() }
+        .collectAsState(initial = emptyList())
     val densityPx = LocalDensity.current.density
     val isNew = entryId <= 0L
 
@@ -191,6 +202,9 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
     var showBackConfirm by remember { mutableStateOf(false) }
     var pendingNewText by remember { mutableStateOf(false) }
     var textEditSticker by remember { mutableStateOf<StickerLayer?>(null) }
+    var customStickerDelete by remember { mutableStateOf<CustomStickerEntity?>(null) }
+    var customPaperDelete by remember { mutableStateOf<String?>(null) }
+    var showCustomPaperEditor by remember { mutableStateOf(false) }
 
     var brushColor by remember { mutableIntStateOf(0xFF4B3B2A.toInt()) }
     var brushSize by remember { mutableFloatStateOf(8f) }
@@ -341,9 +355,11 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                 preview.recycle()
             }
             val now = System.currentTimeMillis()
+            val newSyncId = UUID.randomUUID().toString().replace("-", "")
             if (isNew) {
                 dao.insert(
                     EntryEntity(
+                        syncId = newSyncId,
                         dateKey = effectiveDateKey,
                         title = entryTitle,
                         imagePath = layers.legacyImagePath,
@@ -357,6 +373,7 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                 existingEntry?.let { old ->
                     dao.update(
                         old.copy(
+                            syncId = old.syncId.ifBlank { newSyncId },
                             dateKey = effectiveDateKey,
                             title = entryTitle,
                             layersJson = json,
@@ -368,6 +385,7 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
             }
             justSaved = true
             Toast.makeText(context, "已收进小窝 🐾", Toast.LENGTH_SHORT).show()
+            app.syncEngine.syncNow()
             navController.popBackStack()
         }
         Unit
@@ -668,14 +686,26 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                             (-e.camTx + size.width) * inv,
                             (-e.camTy + size.height) * inv
                         )
-                        PaperPainter.draw(
-                            this,
-                            PaperType.from(e.paperId),
-                            e.paperWidth,
-                            e.paperHeight,
-                            visible,
-                            e.densityPxPerDp
-                        )
+                        val customPaper = PaperRegistry.byId(e.paperId)
+                        if (customPaper != null) {
+                            CustomPaperPainter.draw(
+                                this,
+                                customPaper,
+                                e.paperWidth,
+                                e.paperHeight,
+                                visible,
+                                e.densityPxPerDp
+                            )
+                        } else {
+                            PaperPainter.draw(
+                                this,
+                                PaperType.from(e.paperId),
+                                e.paperWidth,
+                                e.paperHeight,
+                                visible,
+                                e.densityPxPerDp
+                            )
+                        }
                         legacyBitmap?.asImageBitmap()?.let { image ->
                             drawImage(
                                 image,
@@ -1081,6 +1111,69 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                     color = InkBrown
                 )
                 Spacer(modifier = Modifier.height(12.dp))
+
+                // 我的表情(相册收进来的)
+                if (customStickers.isNotEmpty()) {
+                    Text(
+                        text = "我的表情 · ${customStickers.size}",
+                        fontSize = 13.sp,
+                        color = InkSoft
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(64.dp)
+                    ) {
+                        items(
+                            customStickers,
+                            key = { it.id }
+                        ) { sticker ->
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Cream)
+                                    .border(1.dp, LineSand, RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        val e = engine ?: return@clickable
+                                        val center = e.toLogical(
+                                            Offset(e.viewportWidth / 2f, e.viewportHeight / 2f)
+                                        )
+                                        e.push(
+                                            EditCommand.AddSticker(
+                                                StickerLayer(
+                                                    e.newId(), StickerKind.IMAGE,
+                                                    sticker.filePath, center.x, center.y
+                                                )
+                                            )
+                                        )
+                                        showStickerSheet = false
+                                    }
+                                    .pointerInput(sticker.id) {
+                                        detectTapGestures(
+                                            onLongPress = { customStickerDelete = sticker }
+                                        )
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                coil.compose.AsyncImage(
+                                    model = java.io.File(sticker.filePath),
+                                    contentDescription = sticker.name.ifEmpty { "我的表情" },
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(6.dp)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(text = "长按可以删除我的表情", fontSize = 11.sp, color = InkSoft)
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(5),
                     modifier = Modifier
@@ -1224,6 +1317,68 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                     color = InkBrown
                 )
                 Spacer(modifier = Modifier.height(16.dp))
+
+                // 我的稿纸
+                if (customPapers.isNotEmpty()) {
+                    Text(text = "我的稿纸 · ${customPapers.size}", fontSize = 13.sp, color = InkSoft)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        customPapers.forEach { paper ->
+                            val selected = engine?.paperId == paper.id
+                            val mini = remember(paper.id, paper.updatedAt) {
+                                runCatching { renderPaperThumbnail(context, paper.id, 108, 150) }.getOrNull()
+                            }
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clickable {
+                                        engine?.paperId = paper.id
+                                        showPaperSheet = false
+                                    }
+                                    .pointerInput(paper.id) {
+                                        detectTapGestures(
+                                            onLongPress = { customPaperDelete = paper.id }
+                                        )
+                                    }
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .border(
+                                            width = if (selected) 2.dp else 1.dp,
+                                            color = if (selected) MintDeep else LineSand,
+                                            shape = RoundedCornerShape(14.dp)
+                                        )
+                                ) {
+                                    if (mini != null) {
+                                        androidx.compose.foundation.Image(
+                                            bitmap = mini.asImageBitmap(),
+                                            contentDescription = paper.label,
+                                            modifier = Modifier.size(width = 72.dp, height = 100.dp)
+                                        )
+                                    } else {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(width = 72.dp, height = 100.dp)
+                                                .background(Cream)
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = paper.label,
+                                    fontSize = 12.sp,
+                                    color = if (selected) MintDeep else InkSoft
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(text = "长按可以删除我的稿纸", fontSize = 11.sp, color = InkSoft)
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+
+                // 内置稿纸
                 Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     PaperType.entries.forEach { paper ->
                         val selected = engine?.paperId == paper.id
@@ -1259,10 +1414,94 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                         }
                     }
                 }
+                Spacer(modifier = Modifier.height(16.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(50))
+                        .background(MintGreen.copy(alpha = 0.4f))
+                        .border(1.dp, MintDeep, RoundedCornerShape(50))
+                        .clickable {
+                            showCustomPaperEditor = true
+                        }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(text = "＋ 做一张新稿纸", fontSize = 14.sp, color = Color(0xFF274434))
+                }
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(text = "笔迹会保留,放心换 🐾", fontSize = 13.sp, color = InkSoft)
             }
         }
+    }
+
+    // ---- 新建自定义稿纸 ----
+    if (showCustomPaperEditor) {
+        CustomPaperEditor(
+            onDismiss = { showCustomPaperEditor = false },
+            onConfirm = { paper ->
+                showCustomPaperEditor = false
+                scope.launch {
+                    PaperRegistry.upsert(app.database, paper)
+                    engine?.paperId = paper.id
+                    Toast.makeText(context, "新稿纸做好啦 📄", Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+    }
+
+    // ---- 删除我的稿纸确认 ----
+    customPaperDelete?.let { paperId ->
+        val paper = customPapers.firstOrNull { it.id == paperId }
+        AlertDialog(
+            onDismissRequest = { customPaperDelete = null },
+            containerColor = CardCream,
+            title = { Text(text = "删掉这张稿纸?") },
+            text = { Text(text = "删了就找不回来啦。", color = InkSoft) },
+            confirmButton = {
+                TextButton(onClick = {
+                    customPaperDelete = null
+                    paper ?: return@TextButton
+                    scope.launch {
+                        if (AppSettings.defaultPaper == paper.id) {
+                            AppSettings.defaultPaper = "blank"
+                        }
+                        PaperRegistry.delete(app.database, paper)
+                        app.syncEngine.recordTombstone(SyncTombstoneEntity.KIND_PAPER, paper.id)
+                    }
+                }) { Text(text = "删除", color = PeachDeep) }
+            },
+            dismissButton = {
+                TextButton(onClick = { customPaperDelete = null }) {
+                    Text(text = "先留着", color = InkSoft)
+                }
+            }
+        )
+    }
+
+    // ---- 删除我的表情确认 ----
+    customStickerDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { customStickerDelete = null },
+            containerColor = CardCream,
+            title = { Text(text = "删掉这个表情?") },
+            text = { Text(text = "删了就找不回来啦;已贴到纸上的不受影响。", color = InkSoft) },
+            confirmButton = {
+                TextButton(onClick = {
+                    customStickerDelete = null
+                    scope.launch {
+                        app.database.customStickerDao().deleteById(target.id)
+                        java.io.File(target.filePath).delete()
+                        app.syncEngine.recordTombstone(SyncTombstoneEntity.KIND_STICKER, target.id)
+                    }
+                }) { Text(text = "删除", color = PeachDeep) }
+            },
+            dismissButton = {
+                TextButton(onClick = { customStickerDelete = null }) {
+                    Text(text = "先留着", color = InkSoft)
+                }
+            }
+        )
     }
 
     // ---- 修改日期 ----
@@ -1370,6 +1609,10 @@ fun EditorScreen(navController: NavHostController, dateKey: String, entryId: Lon
                             dao.deleteById(old.id)
                             old.imagePath?.let { path -> File(path).delete() }
                             old.previewPath?.let { path -> File(path).delete() }
+                            app.syncEngine.recordTombstone(
+                                SyncTombstoneEntity.KIND_ENTRY,
+                                old.syncId
+                            )
                         }
                         navController.popBackStack()
                     }

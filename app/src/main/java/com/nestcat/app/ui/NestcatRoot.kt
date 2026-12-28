@@ -11,6 +11,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -48,7 +51,11 @@ fun NestcatRoot() {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
-    val showBottomBar = currentRoute != EditorRoute.pattern
+
+    // 「我的」页里的二级页(素材/备份/关于)激活时隐藏底部 Dock
+    var profileSubPageActive by remember { mutableStateOf(false) }
+    val showBottomBar = currentRoute != EditorRoute.pattern &&
+        !(currentRoute == "profile" && profileSubPageActive)
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -103,7 +110,9 @@ fun NestcatRoot() {
             composable("home") { HomeScreen(navController) }
             composable("journal") { JournalScreen(navController) }
             composable("calendar") { CalendarScreen(navController) }
-            composable("profile") { ProfileScreen() }
+            composable("profile") {
+                ProfileScreen(onSubPageActiveChange = { profileSubPageActive = it })
+            }
             composable(
                 route = EditorRoute.pattern,
                 arguments = listOf(

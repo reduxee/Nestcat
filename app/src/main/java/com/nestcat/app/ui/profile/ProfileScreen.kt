@@ -2,27 +2,27 @@ package com.nestcat.app.ui.profile
 
 import android.graphics.Bitmap
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,21 +31,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Label
-import androidx.compose.material.icons.rounded.Backup
-import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -59,19 +53,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
-import com.nestcat.app.ui.editor.PaperType
-import com.nestcat.app.ui.editor.renderPaper
-import com.nestcat.app.ui.editor.stickerGroups
+import com.nestcat.app.NestcatApp
+import com.nestcat.app.data.AppSettings
+import com.nestcat.app.data.sync.SyncEngine
+import com.nestcat.app.ui.components.SettingsCard
+import com.nestcat.app.ui.components.SettingsRow
+import com.nestcat.app.ui.components.noRippleClickable
 import com.nestcat.app.ui.theme.BlushPink
 import com.nestcat.app.ui.theme.CardCream
 import com.nestcat.app.ui.theme.InkBrown
@@ -84,21 +79,68 @@ import com.nestcat.app.util.ImageUtils
 import kotlinx.coroutines.launch
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+/** 设置内部导航的一级/二级页 */
+private enum class ProfilePage(val title: String) {
+    Home(""),
+    Materials("素材"),
+    Backup("备份与恢复"),
+    About("关于")
+}
+
 @Composable
-fun ProfileScreen() {
+fun ProfileScreen(onSubPageActiveChange: (Boolean) -> Unit = {}) {
     val vm: ProfileViewModel = viewModel()
-    val nickname by vm.nickname.collectAsState()
-    val avatarPath by vm.avatarPath.collectAsState()
-    val defaultPaper by vm.defaultPaper.collectAsState()
+    val context = LocalContext.current
+
+    var page by remember { mutableStateOf(ProfilePage.Home) }
+    BackHandler(enabled = page != ProfilePage.Home) { page = ProfilePage.Home }
+
+    // 通知根导航:二级页激活时隐藏底部 Dock,返回时恢复
+    androidx.compose.runtime.LaunchedEffect(page) {
+        onSubPageActiveChange(page != ProfilePage.Home)
+    }
+
+    AnimatedContent(
+        targetState = page,
+        transitionSpec = {
+            val pushing = targetState.ordinal > initialState.ordinal
+            val springSpec = spring<IntOffset>(
+                dampingRatio = 0.9f,
+                stiffness = Spring.StiffnessMediumLow
+            )
+            if (pushing) {
+                // 二级页从右滑入,一级页向左让出一点
+                slideInHorizontally(springSpec) { it } togetherWith
+                    slideOutHorizontally(springSpec) { -it / 4 }
+            } else {
+                // 返回:二级页向右滑出,一级页从左边回来
+                slideInHorizontally(springSpec) { -it / 4 } togetherWith
+                    slideOutHorizontally(springSpec) { it }
+            }
+        },
+        label = "profileNav"
+    ) { current ->
+        when (current) {
+            ProfilePage.Home -> ProfileHomePage(vm = vm, onOpen = { page = it })
+            ProfilePage.Materials -> MaterialsPage(vm = vm, onBack = { page = ProfilePage.Home })
+            ProfilePage.Backup -> BackupPage(vm = vm, onBack = { page = ProfilePage.Home })
+            ProfilePage.About -> AboutPage(onBack = { page = ProfilePage.Home })
+        }
+    }
+}
+
+// ---------- 一级页 ----------
+
+@Composable
+private fun ProfileHomePage(vm: ProfileViewModel, onOpen: (ProfilePage) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val nickname by vm.nickname.collectAsState()
+    val avatarPath by vm.avatarPath.collectAsState()
+    val syncState by (context.applicationContext as NestcatApp).syncEngine.state.collectAsState()
+    val syncEnabled by vm.syncEnabled.collectAsState()
 
     var showRename by remember { mutableStateOf(false) }
-    var showAbout by remember { mutableStateOf(false) }
-    var materialExpanded by remember { mutableStateOf(false) }
-    var showStickerManager by remember { mutableStateOf(false) }
-    var showPaperManager by remember { mutableStateOf(false) }
 
     val avatarPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -117,6 +159,7 @@ fun ProfileScreen() {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(com.nestcat.app.ui.theme.Cream)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp)
     ) {
@@ -145,7 +188,7 @@ fun ProfileScreen() {
                             .fillMaxSize()
                             .clip(CircleShape)
                             .border(3.dp, MintGreen, CircleShape)
-                            .clickable {
+                            .noRippleClickable {
                                 avatarPicker.launch(
                                     PickVisualMediaRequest(
                                         ActivityResultContracts.PickVisualMedia.ImageOnly
@@ -159,7 +202,7 @@ fun ProfileScreen() {
                             .size(30.dp)
                             .clip(CircleShape)
                             .background(PeachDeep)
-                            .clickable {
+                            .noRippleClickable {
                                 avatarPicker.launch(
                                     PickVisualMediaRequest(
                                         ActivityResultContracts.PickVisualMedia.ImageOnly
@@ -192,7 +235,7 @@ fun ProfileScreen() {
                         tint = InkSoft,
                         modifier = Modifier
                             .size(16.dp)
-                            .clickable { showRename = true }
+                            .noRippleClickable { showRename = true }
                     )
                 }
                 Spacer(modifier = Modifier.height(4.dp))
@@ -209,87 +252,33 @@ fun ProfileScreen() {
         )
         Spacer(modifier = Modifier.height(10.dp))
 
-        Card(
-            shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(containerColor = CardCream),
-            border = BorderStroke(1.dp, LineSand),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column {
-                // 素材:展开后是 管理贴纸 / 管理稿纸
-                val chevronRotation by animateFloatAsState(
-                    targetValue = if (materialExpanded) 180f else 0f,
-                    label = "materialChevron"
-                )
-                SettingRow(
-                    icon = Icons.Rounded.Widgets,
-                    iconBg = MintGreen,
-                    title = "素材",
-                    value = "贴纸 · 稿纸",
-                    onClick = { materialExpanded = !materialExpanded }
-                ) {
-                    Icon(
-                        Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = InkSoft,
-                        modifier = Modifier
-                            .size(18.dp)
-                            .rotate(chevronRotation)
-                    )
+        SettingsCard {
+            SettingsRow(
+                title = "素材",
+                value = "表情 · 稿纸",
+                divider = true,
+                onClick = { onOpen(ProfilePage.Materials) },
+                trailing = {
+                    IconBox(Icons.Rounded.Widgets, MintGreen)
                 }
-
-                AnimatedVisibility(visible = materialExpanded) {
-                    Column {
-                        Box(modifier = Modifier.padding(start = 58.dp)) {
-                            HorizontalDivider(color = LineSand, thickness = 1.dp)
-                        }
-                        SubSettingRow(
-                            title = "管理贴纸",
-                            value = "${stickerGroups.sumOf { it.second.size }} 个小可爱"
-                        ) { showStickerManager = true }
-                        Box(modifier = Modifier.padding(start = 58.dp)) {
-                            HorizontalDivider(color = LineSand, thickness = 1.dp)
-                        }
-                        SubSettingRow(
-                            title = "管理稿纸",
-                            value = "当前默认:${PaperType.from(defaultPaper).label}"
-                        ) { showPaperManager = true }
-                    }
+            )
+            SettingsRow(
+                title = "备份与恢复",
+                value = syncSummary(syncState, syncEnabled),
+                divider = true,
+                onClick = { onOpen(ProfilePage.Backup) },
+                trailing = {
+                    IconBox(Icons.Rounded.CloudSync, BlushPink)
                 }
-
-                HorizontalDivider(color = LineSand, thickness = 1.dp)
-
-                SettingRow(
-                    icon = Icons.Rounded.Backup,
-                    iconBg = BlushPink,
-                    title = "数据备份",
-                    value = "敬请期待",
-                    onClick = {
-                        Toast.makeText(context, "备份功能正在路上 🐾", Toast.LENGTH_SHORT).show()
-                    }
-                )
-
-                HorizontalDivider(color = LineSand, thickness = 1.dp)
-
-                SettingRow(
-                    icon = Icons.AutoMirrored.Rounded.Label,
-                    iconBg = MintGreen,
-                    title = "手账数据",
-                    value = "保存在本机,仅自己可见",
-                    onClick = { }
-                )
-
-                HorizontalDivider(color = LineSand, thickness = 1.dp)
-
-                SettingRow(
-                    icon = Icons.Rounded.Info,
-                    iconBg = BlushPink,
-                    title = "关于芝麻与小窝",
-                    value = "v0.1.0",
-                    onClick = { showAbout = true }
-                )
-            }
+            )
+            SettingsRow(
+                title = "关于芝麻与小窝",
+                value = "v${appVersion(context)}",
+                onClick = { onOpen(ProfilePage.About) },
+                trailing = {
+                    IconBox(Icons.Rounded.Info, MintGreen)
+                }
+            )
         }
 
         Spacer(modifier = Modifier.height(40.dp))
@@ -320,214 +309,44 @@ fun ProfileScreen() {
             }
         )
     }
-
-    // ---- 素材:管理贴纸 ----
-    if (showStickerManager) {
-        ModalBottomSheet(
-            onDismissRequest = { showStickerManager = false },
-            containerColor = CardCream
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp)
-            ) {
-                Text(
-                    text = "🧸 管理贴纸",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = InkBrown
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 380.dp)
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    stickerGroups.forEach { (groupName, emojis) ->
-                        Text(
-                            text = "· $groupName · ${emojis.size} 个",
-                            fontSize = 13.sp,
-                            color = InkSoft
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            emojis.forEach { emoji ->
-                                Text(text = emoji, fontSize = 24.sp)
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                    }
-                }
-                Text(
-                    text = "自定义贴纸正在准备中 🐾",
-                    fontSize = 12.sp,
-                    color = InkSoft
-                )
-            }
-        }
-    }
-
-    // ---- 素材:管理稿纸(点一下设为默认) ----
-    if (showPaperManager) {
-        ModalBottomSheet(
-            onDismissRequest = { showPaperManager = false },
-            containerColor = CardCream
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 28.dp)
-            ) {
-                Text(
-                    text = "📄 管理稿纸",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = InkBrown
-                )
-                Spacer(modifier = Modifier.height(14.dp))
-                PaperType.entries.forEach { paper ->
-                    val isDefault = defaultPaper == paper.id
-                    val mini = remember(paper) { renderPaper(context, paper, 72, 96) }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { vm.setDefaultPaper(paper.id) }
-                            .padding(horizontal = 4.dp, vertical = 8.dp)
-                    ) {
-                        Image(
-                            bitmap = mini.asImageBitmap(),
-                            contentDescription = paper.label,
-                            modifier = Modifier
-                                .size(width = 54.dp, height = 72.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .border(
-                                    width = if (isDefault) 2.dp else 1.dp,
-                                    color = if (isDefault) MintDeep else LineSand,
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                        )
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = paper.label,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = InkBrown
-                            )
-                            if (isDefault) {
-                                Text(text = "当前默认", fontSize = 11.sp, color = MintDeep)
-                            }
-                        }
-                        RadioButton(
-                            selected = isDefault,
-                            onClick = { vm.setDefaultPaper(paper.id) }
-                        )
-                    }
-                }
-                Text(
-                    text = "点一下即可设为写新手账时的默认稿纸 🐾",
-                    fontSize = 12.sp,
-                    color = InkSoft
-                )
-            }
-        }
-    }
-
-    if (showAbout) {
-        AlertDialog(
-            onDismissRequest = { showAbout = false },
-            containerColor = CardCream,
-            title = { Text(text = "芝麻与小窝 🐱") },
-            text = {
-                Column {
-                    Text(text = "记录每一个小瞬间 ✨", color = InkBrown)
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(text = "v0.1.0", color = InkSoft, fontSize = 13.sp)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(text = "所有手账都保存在你的手机里 🏡", color = InkSoft, fontSize = 13.sp)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showAbout = false }) { Text(text = "好哒", color = MintDeep) }
-            }
-        )
-    }
 }
 
 @Composable
-private fun SettingRow(
-    icon: ImageVector,
-    iconBg: Color,
-    title: String,
-    value: String,
-    onClick: () -> Unit,
-    trailing: (@Composable () -> Unit)? = null
-) {
-    Row(
+private fun IconBox(icon: androidx.compose.ui.graphics.vector.ImageVector, bg: Color) {
+    Box(
         modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .size(36.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg),
+        contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(iconBg),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(icon, contentDescription = title, tint = InkBrown, modifier = Modifier.size(19.dp))
-        }
-        Spacer(modifier = Modifier.width(14.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, style = MaterialTheme.typography.bodyLarge, color = InkBrown)
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(text = value, fontSize = 12.sp, color = InkSoft)
-        }
-        if (trailing != null) {
-            trailing()
-        } else {
-            Icon(
-                Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                tint = InkSoft,
-                modifier = Modifier.size(18.dp)
-            )
-        }
+        Icon(icon, contentDescription = null, tint = InkBrown, modifier = Modifier.size(19.dp))
     }
 }
 
-/** 素材分组里的子条目 */
-@Composable
-private fun SubSettingRow(
-    title: String,
-    value: String,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(start = 58.dp, end = 18.dp, top = 12.dp, bottom = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(text = title, style = MaterialTheme.typography.bodyMedium, color = InkBrown)
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(text = value, fontSize = 11.sp, color = InkSoft)
-        }
-        Icon(
-            Icons.Rounded.ChevronRight,
-            contentDescription = null,
-            tint = InkSoft,
-            modifier = Modifier.size(16.dp)
-        )
+private fun appVersion(context: android.content.Context): String = runCatching {
+    context.packageManager.getPackageInfo(context.packageName, 0).versionName
+}.getOrDefault("0.2.0")
+
+private fun syncSummary(
+    state: com.nestcat.app.data.sync.SyncUiState,
+    enabled: Boolean
+): String = when {
+    state.syncing -> "正在同步…"
+    !enabled -> "未开启"
+    state.error != null -> "同步出错:${state.error.take(16)}"
+    state.lastSyncAt > 0 -> "已开启 · ${relativeTime(state.lastSyncAt)}"
+    else -> "已开启 · 还没同步过"
+}
+
+internal fun relativeTime(at: Long): String {
+    if (at <= 0) return "还没有"
+    val diff = System.currentTimeMillis() - at
+    val minutes = diff / 60000
+    return when {
+        minutes < 1 -> "刚刚"
+        minutes < 60 -> "$minutes 分钟前"
+        minutes < 60 * 24 -> "${minutes / 60} 小时前"
+        else -> "${minutes / 60 / 24} 天前"
     }
 }

@@ -21,6 +21,22 @@ interface EntryDao {
     @Query("SELECT * FROM entries ORDER BY createdAt ASC LIMIT 1")
     suspend fun firstEntry(): EntryEntity?
 
+    @Query("SELECT * FROM entries ORDER BY updatedAt ASC")
+    suspend fun allEntriesOnce(): List<EntryEntity>
+
+    @Query("SELECT * FROM entries WHERE syncId = :syncId LIMIT 1")
+    suspend fun bySyncId(syncId: String): EntryEntity?
+
+    /** 老数据补 syncId(每次启动幂等执行) */
+    @Query("UPDATE entries SET syncId = lower(hex(randomblob(16))) WHERE syncId = ''")
+    suspend fun backfillSyncIds()
+
+    @Query("DELETE FROM entries WHERE syncId = :syncId")
+    suspend fun deleteBySyncId(syncId: String)
+
+    @Query("SELECT COUNT(*) FROM entries")
+    suspend fun count(): Int
+
     @Insert
     suspend fun insert(entry: EntryEntity): Long
 
@@ -29,4 +45,7 @@ interface EntryDao {
 
     @Query("DELETE FROM entries WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM entries")
+    suspend fun clearAll()
 }

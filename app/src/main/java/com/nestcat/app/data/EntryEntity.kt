@@ -7,6 +7,8 @@ import androidx.room.PrimaryKey
 @Entity(tableName = "entries")
 data class EntryEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    /** 跨设备同步用的稳定唯一标识(老数据启动时回填) */
+    val syncId: String = "",
     /** 归属日期,格式 yyyy-MM-dd */
     val dateKey: String,
     /** 自定义标题,null = 用日期当标题 */

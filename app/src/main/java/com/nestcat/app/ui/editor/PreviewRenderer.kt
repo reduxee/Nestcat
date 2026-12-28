@@ -27,10 +27,14 @@ object PreviewRenderer {
         canvas.scale(scale, scale)
 
         val density = context.resources.displayMetrics.density
-        val type = PaperType.from(layers.paperId)
 
-        // 纸
-        drawPaper(canvas, type, layers.paperWidth, layers.paperHeight, density)
+        // 纸(内置或自定义)
+        val customPaper = PaperRegistry.byId(layers.paperId)
+        if (customPaper != null) {
+            drawCustomPaper(canvas, customPaper, layers.paperWidth, layers.paperHeight, density)
+        } else {
+            drawPaper(canvas, PaperType.from(layers.paperId), layers.paperWidth, layers.paperHeight, density)
+        }
 
         // 旧版压平背景
         layers.legacyImagePath?.let { path ->
@@ -167,6 +171,96 @@ object PreviewRenderer {
             canvas.restore()
         }
         return bitmap
+    }
+
+    /** 自定义稿纸:图片背景(整页/平铺)或自定义配色 */
+    private fun drawCustomPaper(
+        canvas: Canvas,
+        paper: com.nestcat.app.data.CustomPaperEntity,
+        paperWidth: Float,
+        paperHeight: Float,
+        density: Float
+    ) {
+        fun dp(v: Float): Float = v * density
+
+        if (paper.kind == com.nestcat.app.data.CustomPaperEntity.KIND_IMAGE ||
+            paper.kind == com.nestcat.app.data.CustomPaperEntity.KIND_TILED
+        ) {
+            val src = PaperRegistry.bitmapFor(paper)
+            if (src == null) {
+                canvas.drawColor(0xFFF6F1E6.toInt())
+                return
+            }
+            val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+            if (paper.kind == com.nestcat.app.data.CustomPaperEntity.KIND_IMAGE) {
+                canvas.drawBitmap(src, null, Rect(0, 0, paperWidth.roundToInt(), paperHeight.roundToInt()), paint)
+            } else {
+                var y = 0
+                while (y < paperHeight) {
+                    var x = 0
+                    while (x < paperWidth) {
+                        canvas.drawBitmap(src, null, Rect(x, y, x + src.width, y + src.height), paint)
+                        x += src.width
+                    }
+                    y += src.height
+                }
+            }
+            return
+        }
+
+        // 自定义配色稿纸
+        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = paper.bgColor.toInt(); style = Paint.Style.FILL
+        }
+        canvas.drawRect(0f, 0f, paperWidth, paperHeight, bg)
+
+        val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = paper.lineColor.toInt()
+            strokeWidth = dp(1.1f)
+            style = Paint.Style.STROKE
+        }
+        val gap = dp(paper.gapDp.toFloat()).coerceAtLeast(dp(8f))
+        when (PaperType.from(paper.baseType)) {
+            PaperType.LINED -> {
+                var y = gap
+                while (y < paperHeight - dp(10f)) {
+                    canvas.drawLine(dp(22f), y, paperWidth - dp(22f), y, line)
+                    y += gap
+                }
+                val margin = Paint(line).apply { strokeWidth = dp(1.6f) }
+                canvas.drawLine(dp(66f), 0f, dp(66f), paperHeight, margin)
+            }
+
+            PaperType.DOTTED -> {
+                val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = paper.lineColor.toInt(); style = Paint.Style.FILL
+                }
+                var y = gap
+                while (y < paperHeight - dp(10f)) {
+                    var x = gap
+                    while (x < paperWidth - dp(10f)) {
+                        canvas.drawCircle(x, y, dp(1.6f), dot)
+                        x += gap
+                    }
+                    y += gap
+                }
+            }
+
+            PaperType.GRID -> {
+                var y = gap
+                while (y < paperHeight - dp(4f)) {
+                    canvas.drawLine(0f, y, paperWidth, y, line)
+                    y += gap
+                }
+                var x = gap
+                while (x < paperWidth - dp(4f)) {
+                    canvas.drawLine(x, 0f, x, paperHeight, line)
+                    x += gap
+                }
+            }
+
+            else -> Unit
+        }
     }
 
     private fun drawPaper(
